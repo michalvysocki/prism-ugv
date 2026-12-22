@@ -40,7 +40,7 @@ Use the MCAP files under `data/derived/navwareset/` for the common onboard pipel
 
 ## Inspect, visualize, and export
 
-The example uses a five-second window from an original onboard recording. Windows are half-open and relative to the first MCAP `log_time`.
+The Rerun command displays the five-second window `[114, 119)` s, measured from the first MCAP `log_time`. The `--timing` inspection and the CSV export in this example cover the entire scene.
 
 ```sh
 uv run --locked python -m prism_ugv.navwareset data/derived/navwareset/20.mcap --timing
@@ -49,6 +49,17 @@ uv run --locked python -m prism_ugv.export data/derived/navwareset/20.mcap --out
 ```
 
 The conversion preserves raw RGB and LiDAR layouts, TF and ROS header timestamps. It copies the bag record time to MCAP `log_time` and `publish_time` because the source has no separate publish timestamp. The CSV pairs each odometry sample with the latest `cmd_vel` recorded at or before that sample. Commands older than 300 ms are marked stale. External tracking and pedestrian annotations are excluded from the odometry export.
+
+### Browse all Jackal scenes in Rerun
+
+Generate a five-second RRD preview for each of the 21 converted scenes, then open them together.
+
+```sh
+uv run --locked python -m prism_ugv.visualize --all
+uv run --locked rerun data/derived/navwareset/previews/*.rrd
+```
+
+The batch uses `[114, 119)` s from the first MCAP `log_time` of each scene and skips existing previews. Each preview includes the camera, LiDAR, velocity commands, onboard map, TF trajectory, and AMCL. Choose the active recording by scene number in Rerun's **Sources** panel.
 
 ## Scene splits
 

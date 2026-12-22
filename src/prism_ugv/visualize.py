@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from importlib import import_module
 from itertools import pairwise
 from pathlib import Path
+from sys import stderr
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import numpy as np
@@ -28,6 +30,10 @@ from prism_ugv.navwareset import (
     read_pedestrian_positions,
     recording_start_time,
 )
+from prism_ugv.prepare import OUTPUT_DIR
+from prism_ugv.splits import SCENE_SPLITS
+
+PREVIEW_WINDOW = (114, 119)
 
 LINEAR_X = f"{CMD_VEL_TOPIC}/linear_x"
 ANGULAR_Z = f"{CMD_VEL_TOPIC}/angular_z"
@@ -256,12 +262,109 @@ def log_window(
             recording.log(ANGULAR_Z, rr.Scalars(decoded.angular.z), strict=True)
 
 
+def visualize(
+    path: Path,
+    start: int,
+    end: int,
+    *,
+    save: Path | None = None,
+    show_map: bool = False,
+    pedestrians: bool = False,
+    name: str | None = None,
+) -> None:
+    with path.open("rb") as stream:
+        reader = make_reader(stream, decoder_factories=[DecoderFactory()])
+        origin_ns = recording_start_time(reader)
+        start_ns = origin_ns + start * 1_000_000_000
+        end_ns = origin_ns + end * 1_000_000_000
+        map_window = None
+        if show_map or pedestrians:
+            grid = read_map_at(reader, start_ns)
+            tf_positions, amcl_positions = read_map_positions(
+                reader, start_ns, end_ns, grid.header.frame_id
+            )
+            map_window = MapWindow(grid, tf_positions, amcl_positions)
+            if pedestrians:
+                try:
+                    protobuf_decoder = import_module(
+                        "mcap_protobuf.decoder"
+                    ).DecoderFactory
+                except ModuleNotFoundError as error:
+                    raise McapError(
+                        "--pedestrians requires mcap-protobuf-support; "
+                        "run with uv run --with mcap-protobuf-support==0.6.0"
+                    ) from error
+                with path.open("rb") as reference_stream:
+                    reference_reader = make_reader(
+                        reference_stream,
+                        decoder_factories=[DecoderFactory(), protobuf_decoder()],
+                    )
+                    map_window.pedestrians = read_pedestrian_positions(
+                        reference_reader, start_ns, end_ns, grid.header.frame_id
+                    )
+
+        application_id = "PRISM-UGV Map" if map_window else "PRISM-UGV"
+        if pedestrians:
+            application_id += " - GRS"
+        with rr.RecordingStream(application_id) as recording:
+            layout = blueprint(map_window)
+            if save:
+                recording.save(save, default_blueprint=layout)
+            else:
+                recording.spawn(default_blueprint=layout)
+            if name is not None:
+                recording.send_recording_name(name)
+            log_window(recording, reader, start_ns, end_ns)
+            if map_window:
+                map_window.log(recording)
+            recording.flush()
+            recording.disconnect()
+
+
+def save_previews() -> int:
+    directory = OUTPUT_DIR / "previews"
+    directory.mkdir(parents=True, exist_ok=True)
+    start, end = PREVIEW_WINDOW
+    failures = 0
+    for scene in sorted(
+        scene for members in SCENE_SPLITS.values() for scene in members
+    ):
+        output = directory / f"jackal-{scene}-{start}-{end}.rrd"
+        if output.is_file():
+            print(f"{output}: already exists, skipping", flush=True)
+            continue
+        try:
+            with TemporaryDirectory(prefix=f".scene-{scene}-", dir=directory) as temp:
+                staged = Path(temp) / output.name
+                visualize(
+                    OUTPUT_DIR / f"{scene}.mcap",
+                    start,
+                    end,
+                    save=staged,
+                    show_map=True,
+                    name=f"Jackal scene {scene}",
+                )
+                output.hardlink_to(staged)
+        except (McapError, OSError, ValueError) as error:
+            print(f"{output}: {error}", file=stderr, flush=True)
+            failures += 1
+        else:
+            print(f"Saved {output}", flush=True)
+    return failures
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("path", type=Path, help="path to a local MCAP recording")
+    parser.add_argument(
+        "path", type=Path, nargs="?", help="path to a local MCAP recording"
+    )
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="save [114, 119) s RRD previews for all Jackal scenes",
+    )
     parser.add_argument(
         "--window",
-        required=True,
         nargs=2,
         type=int,
         metavar=("START", "END"),
@@ -281,56 +384,33 @@ def main() -> None:
         help="enable the reference GRS pedestrian layer on the map",
     )
     args = parser.parse_args()
+    if args.all:
+        if any((args.path, args.window, args.save, args.map, args.pedestrians)):
+            parser.error(
+                "--all uses a fixed window and cannot be combined with single-scene arguments"
+            )
+        try:
+            failures = save_previews()
+        except OSError as error:
+            parser.exit(1, f"{parser.prog}: {error}\n")
+        if failures:
+            parser.exit(1, f"{parser.prog}: {failures} preview(s) failed\n")
+        return
+    if args.path is None or args.window is None:
+        parser.error("a path and --window are required for a single scene")
     start, end = args.window
     if not 0 <= start < end:
         parser.error("--window requires 0 <= START < END")
 
     try:
-        with args.path.open("rb") as stream:
-            reader = make_reader(stream, decoder_factories=[DecoderFactory()])
-            origin_ns = recording_start_time(reader)
-            start_ns = origin_ns + start * 1_000_000_000
-            end_ns = origin_ns + end * 1_000_000_000
-            map_window = None
-            if args.map or args.pedestrians:
-                grid = read_map_at(reader, start_ns)
-                tf_positions, amcl_positions = read_map_positions(
-                    reader, start_ns, end_ns, grid.header.frame_id
-                )
-                map_window = MapWindow(grid, tf_positions, amcl_positions)
-                if args.pedestrians:
-                    try:
-                        protobuf_decoder = import_module(
-                            "mcap_protobuf.decoder"
-                        ).DecoderFactory
-                    except ModuleNotFoundError as error:
-                        raise McapError(
-                            "--pedestrians requires mcap-protobuf-support; "
-                            "run with uv run --with mcap-protobuf-support==0.6.0"
-                        ) from error
-                    with args.path.open("rb") as reference_stream:
-                        reference_reader = make_reader(
-                            reference_stream,
-                            decoder_factories=[DecoderFactory(), protobuf_decoder()],
-                        )
-                        map_window.pedestrians = read_pedestrian_positions(
-                            reference_reader, start_ns, end_ns, grid.header.frame_id
-                        )
-
-            application_id = "PRISM-UGV Map" if map_window else "PRISM-UGV"
-            if args.pedestrians:
-                application_id += " - GRS"
-            with rr.RecordingStream(application_id) as recording:
-                layout = blueprint(map_window)
-                if args.save:
-                    recording.save(args.save, default_blueprint=layout)
-                else:
-                    recording.spawn(default_blueprint=layout)
-                log_window(recording, reader, start_ns, end_ns)
-                if map_window:
-                    map_window.log(recording)
-                recording.flush()
-                recording.disconnect()
+        visualize(
+            args.path,
+            start,
+            end,
+            save=args.save,
+            show_map=args.map,
+            pedestrians=args.pedestrians,
+        )
     except (McapError, OSError, ValueError) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
 
