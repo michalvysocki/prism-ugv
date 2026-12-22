@@ -6,7 +6,7 @@ from bisect import bisect_right
 from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import pairwise
-from math import atan2
+from math import atan2, hypot, remainder, tau
 from pathlib import Path
 from statistics import median
 from typing import TextIO
@@ -18,6 +18,8 @@ from mcap_ros2.decoder import DecoderFactory
 from prism_ugv.navwareset import CMD_VEL_TOPIC, TF_TOPIC, recording_start_time
 
 MAX_COMMAND_AGE_NS = 300_000_000
+POSITION_JUMP_M = 0.1
+YAW_JUMP_RAD = 0.2
 CSV_COLUMNS = (
     "scene_id",
     "scene_time_s",
@@ -28,6 +30,7 @@ CSV_COLUMNS = (
     "odom_yaw_rad",
     "odom_dt_ms",
     "odom_gap_before",
+    "odom_jump_before",
     "cmd_log_time_ns",
     "cmd_age_ms",
     "cmd_linear_x_mps",
@@ -73,10 +76,9 @@ def decode_odometry(record: DecodedMessageTuple) -> Iterator[Odometry]:
 
 def read_motion(
     reader: McapReader, start_ns: int, end_ns: int | None
-) -> tuple[list[Odometry], list[Command], int | None]:
+) -> tuple[list[Odometry], list[Command], Odometry | None]:
     states: list[Odometry] = []
     commands: list[Command] = []
-    previous_log = None
     prior_command = next(
         reader.iter_decoded_messages(
             topics=(CMD_VEL_TOPIC,), ending_before=start_ns, reverse=True
@@ -94,8 +96,6 @@ def read_motion(
         for state in decode_odometry(record)
     )
     previous_state = next(prior_states, None)
-    if previous_state is not None:
-        previous_log = previous_state.log_time
     prior_states.close()
 
     for record in reader.iter_decoded_messages(
@@ -106,7 +106,7 @@ def read_motion(
         else:
             states.extend(decode_odometry(record))
 
-    return states, commands, previous_log
+    return states, commands, previous_state
 
 
 def write_csv(
@@ -115,7 +115,7 @@ def write_csv(
     origin_ns: int,
     states: list[Odometry],
     commands: list[Command],
-    previous_log: int | None,
+    previous_state: Odometry | None,
 ) -> None:
     command_times = [command.log_time for command in commands]
     intervals = [
@@ -137,8 +137,14 @@ def write_csv(
             status = "matched"
         accepted = candidate if status == "matched" else None
 
-        dt = state.log_time - previous_log if previous_log is not None else None
-        previous_log = state.log_time
+        dt = None
+        jump_before = False
+        if previous_state is not None:
+            dt = state.log_time - previous_state.log_time
+            distance = hypot(state.x - previous_state.x, state.y - previous_state.y)
+            yaw_delta = remainder(state.yaw - previous_state.yaw, tau)
+            jump_before = distance > POSITION_JUMP_M or abs(yaw_delta) > YAW_JUMP_RAD
+        previous_state = state
         gap_before = dt is None or (gap_threshold is not None and dt > gap_threshold)
         writer.writerow(
             {
@@ -151,6 +157,7 @@ def write_csv(
                 "odom_yaw_rad": state.yaw,
                 "odom_dt_ms": None if dt is None else f"{dt / 1e6:.6f}",
                 "odom_gap_before": "true" if gap_before else "false",
+                "odom_jump_before": "true" if jump_before else "false",
                 "cmd_log_time_ns": candidate.log_time
                 if candidate is not None
                 else None,
@@ -191,13 +198,15 @@ def main() -> None:
                 start, end = args.window
                 start_ns += start * 1_000_000_000
                 end_ns = origin_ns + end * 1_000_000_000
-            states, commands, previous_log = read_motion(reader, start_ns, end_ns)
+            states, commands, previous_state = read_motion(reader, start_ns, end_ns)
 
         if not states:
             raise McapError("selected range contains no odom -> base_link transforms")
 
         with args.output.open("x", encoding="utf-8", newline="") as output:
-            write_csv(output, args.path.stem, origin_ns, states, commands, previous_log)
+            write_csv(
+                output, args.path.stem, origin_ns, states, commands, previous_state
+            )
     except (McapError, OSError, ValueError) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
 
