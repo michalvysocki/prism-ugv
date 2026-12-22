@@ -7,7 +7,7 @@ PRISM-UGV is an experimental ground robotics project for world model-based auton
 - Before each implementation step, explain its purpose and proposed approach. Keep changes small, reviewable, and within the agreed scope. Introduce dependencies only when the current step needs them and their use is agreed.
 - Reply in the user's language. Keep the README and project notes in English.
 - Commit, push, or switch branches only with explicit permission for that action.
-- Change `AGENTS.md`, `CLAUDE.md`, or the Obsidian notes only when asked. Read the `Actions` section of `2 - Projects/PRISM-UGV.md` in the Obsidian vault for the current milestones. Use `2 - Projects/29 - Logs/PRISM-UGV Log.md` for completed work. Keep plans, specs, and project notes in Obsidian.
+- Change `AGENTS.md`, `CLAUDE.md`, or the Obsidian notes only when asked.
 
 ## Repository layout
 
