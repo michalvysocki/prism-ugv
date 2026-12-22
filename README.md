@@ -18,15 +18,25 @@ uv run --locked python -m prism_ugv.download
 uv run --locked --with rosbags==0.11.11 python -m prism_ugv.prepare --all
 ```
 
-The manifest covers 21 Jackal scenes. Seven are distributed as ready-to-use MCAP files by Voxel51, and 14 come from onboard ROS 1 bags distributed by dat@UBFC. The download is about 113 GB, and the converted files add about 80 GB. Leave extra space for the temporary uncompressed bag during conversion.
+The default workflow uses original onboard ROS 1 bags from dat@UBFC for all 21 Jackal scenes. The ZIP archives use about 123 GB. Leave additional space for the converted MCAP files and the temporary uncompressed bag.
 
 | Directory | Contents |
 | --- | --- |
-| `data/raw/navwareset/` | MCAP files from the pinned Voxel51 revision |
 | `data/raw/navwareset/source/` | Original ZIP archives from dat@UBFC |
-| `data/derived/navwareset/` | Converted MCAP files, CSV exports, and Rerun recordings |
+| `data/derived/navwareset/` | Converted onboard MCAP files, CSV exports, and Rerun recordings |
+| `data/raw/navwareset/` | Optional MCAP files from the pinned Voxel51 revision |
 
 The downloader verifies size and SHA-256 and reuses matching local files. Preparation skips existing MCAPs in batch mode. To convert a single archive, use `--scene 20` in place of `--all`. All recordings and exports stay under the Git-ignored `data/` directory.
+
+### Optional Voxel51 reference recordings
+
+Seven scenes also have Voxel51 versions with external tracking and annotations for visual inspection. Download those versions separately when needed.
+
+```sh
+uv run --locked python -m prism_ugv.download --voxel51
+```
+
+Use the MCAP files under `data/derived/navwareset/` for the common onboard pipeline. Each Voxel51 recording shares the same scene ID and split with its original counterpart.
 
 ## Inspect, visualize, and export
 

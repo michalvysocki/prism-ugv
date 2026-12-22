@@ -1,4 +1,4 @@
-"""Download the NavWareSet Jackal recordings listed in the manifest."""
+"""Download original NavWareSet Jackal archives or Voxel51 reference recordings."""
 
 import argparse
 import fcntl
@@ -21,7 +21,7 @@ class Scene(NamedTuple):
     url: str | None = None
 
 
-SCENES = (
+VOXEL51_SCENES = (
     # Hugging Face Git LFS pointers from the pinned revision.
     Scene(
         "15.mcap",
@@ -58,7 +58,34 @@ SCENES = (
         4234526134,
         "4e36d17ebe4cdc7b2830d0832034b03b64f4feea5151431c42bd1e9488b6afa2",
     ),
-    # Official dat@UBFC archives. SHA-256 from CRC-checked local downloads.
+)
+
+# Official dat@UBFC archives. SHA-256 from CRC-checked local downloads.
+SCENES = (
+    Scene(
+        "source/15_robot.zip",
+        5407106851,
+        "af5d6d784caa4af0a1a5e08445ed2130b16c5c6c161e046aa3be61db88bb7865",
+        f"{UBFC_URL}315",
+    ),
+    Scene(
+        "source/16_robot.zip",
+        5526278639,
+        "9f1ea6f655c947b46ab9754ce50184a0c84a89949b79cdb423e3320e573b940c",
+        f"{UBFC_URL}317",
+    ),
+    Scene(
+        "source/17_robot.zip",
+        5482029353,
+        "228393b8d48ba5883800c8e9eead7e658e9a621f48b9226b21b19e164ad1e236",
+        f"{UBFC_URL}318",
+    ),
+    Scene(
+        "source/18_robot.zip",
+        5792407026,
+        "c5415e5e78113ff1c4a036c696c7ef10ebe86bc3f2fc494aec7ec5d002738c2d",
+        f"{UBFC_URL}319",
+    ),
     Scene(
         "source/19_robot.zip",
         5359576229,
@@ -88,6 +115,12 @@ SCENES = (
         5412317243,
         "408e06564dc5dfee02259e66a06550737144acbb71242211bac9bfa1a76bcae0",
         f"{UBFC_URL}325",
+    ),
+    Scene(
+        "source/25_robot.zip",
+        5329601916,
+        "4dbc68c4c9a6c8aabb394e1df5de11d74b29376ab7fbed259f97a6bdc17a702e",
+        f"{UBFC_URL}326",
     ),
     Scene(
         "source/26_robot.zip",
@@ -124,6 +157,18 @@ SCENES = (
         5872644554,
         "2fc6878c7836c639abb03b0afed914e155e14516ce1e4b83ea8d80ddf92551a9",
         f"{UBFC_URL}343",
+    ),
+    Scene(
+        "source/46_robot.zip",
+        6157191843,
+        "a872f973af2977da802a962b27a24fa74938342ff374d3783bff49be132d56cb",
+        f"{UBFC_URL}344",
+    ),
+    Scene(
+        "source/47_robot.zip",
+        6361951225,
+        "bf7db95aae5e85acdc64f61b0a309791585a86faf4ca1bb914a64fe2e5dffa5e",
+        f"{UBFC_URL}345",
     ),
     Scene(
         "source/49_robot.zip",
@@ -207,14 +252,20 @@ def download_scene(scene: Scene, directory: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.parse_args()
+    parser.add_argument(
+        "--voxel51",
+        action="store_true",
+        help="download the optional Voxel51 reference MCAPs",
+    )
+    args = parser.parse_args()
+    scenes = VOXEL51_SCENES if args.voxel51 else SCENES
     try:
         RAW_DIR.mkdir(parents=True, exist_ok=True)
         directory_fd = os.open(RAW_DIR, os.O_RDONLY)
         try:
             # One process at a time may resume or publish files in this directory.
             fcntl.flock(directory_fd, fcntl.LOCK_EX)
-            for scene in SCENES:
+            for scene in scenes:
                 download_scene(scene, RAW_DIR)
         finally:
             os.close(directory_fd)
