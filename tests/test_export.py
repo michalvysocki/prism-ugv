@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from prism_ugv.export import Odometry, read_motion, write_csv
+from prism_ugv.export import Command, Odometry, Summary, read_motion, write_csv
 
 
 @pytest.mark.parametrize(
@@ -54,3 +54,25 @@ def test_jump_at_window_start():
     (row,) = csv.DictReader(output.getvalue().splitlines())
     assert row["odom_dt_ms"] == "10.000000"
     assert row["odom_jump_before"] == "true"
+
+
+def test_summary_counts_quality_problems():
+    ms = 1_000_000
+    states = [
+        Odometry(0, 0, 0, 0, 0),
+        Odometry(20 * ms, 0, 0, 0, 0),
+        Odometry(40 * ms, 0, 1, 0, 0),
+        Odometry(60 * ms, 0, 1, 0, 0),
+        Odometry(460 * ms, 0, 1, 0, 0),
+    ]
+    commands = [Command(10 * ms, 0.5, 0)]
+    summary = write_csv(StringIO(), "16", 0, states, commands, None)
+    assert summary == Summary(
+        samples=5,
+        duration_s=0.46,
+        jumps=1,
+        gaps=1,
+        missing=1,
+        stale=1,
+        max_dt_ms=400,
+    )

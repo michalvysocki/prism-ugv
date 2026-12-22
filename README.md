@@ -50,6 +50,14 @@ uv run --locked python -m prism_ugv.export data/derived/navwareset/20.mcap --out
 
 The conversion preserves raw RGB and LiDAR layouts, TF and ROS header timestamps. It copies the bag record time to MCAP `log_time` and `publish_time` because the source has no separate publish timestamp. The CSV pairs each odometry sample with the latest `cmd_vel` recorded at or before that sample. Commands older than 300 ms are marked stale. External tracking and pedestrian annotations are excluded from the odometry export.
 
+### Export odometry for all Jackal scenes
+
+```sh
+uv run --locked python -m prism_ugv.export --all
+```
+
+This writes one CSV per scene to `data/derived/navwareset/odometry/` and prints a quality report with pose jumps, timing gaps, and missing or stale commands. Each run replaces the CSV files in that directory.
+
 ### Browse all Jackal scenes in Rerun
 
 Generate a five-second RRD preview for each of the 21 converted scenes, then open them together.

@@ -4,11 +4,14 @@ import argparse
 import csv
 from bisect import bisect_right
 from collections.abc import Iterator
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from itertools import pairwise
 from math import atan2, hypot, remainder, tau
 from pathlib import Path
 from statistics import median
+from sys import stderr
+from tempfile import TemporaryDirectory
 from typing import TextIO
 
 from mcap.exceptions import McapError
@@ -16,10 +19,13 @@ from mcap.reader import DecodedMessageTuple, McapReader, make_reader
 from mcap_ros2.decoder import DecoderFactory
 
 from prism_ugv.navwareset import CMD_VEL_TOPIC, TF_TOPIC, recording_start_time
+from prism_ugv.prepare import OUTPUT_DIR
+from prism_ugv.splits import SCENE_SPLITS
 
 MAX_COMMAND_AGE_NS = 300_000_000
 POSITION_JUMP_M = 0.1
 YAW_JUMP_RAD = 0.2
+EXPORT_WORKERS = 4
 CSV_COLUMNS = (
     "scene_id",
     "scene_time_s",
@@ -53,6 +59,17 @@ class Odometry:
     x: float
     y: float
     yaw: float
+
+
+@dataclass
+class Summary:
+    samples: int
+    duration_s: float
+    jumps: int = 0
+    gaps: int = 0
+    missing: int = 0
+    stale: int = 0
+    max_dt_ms: float = 0
 
 
 def decode_command(record: DecodedMessageTuple) -> Command:
@@ -116,13 +133,17 @@ def write_csv(
     states: list[Odometry],
     commands: list[Command],
     previous_state: Odometry | None,
-) -> None:
+) -> Summary:
     command_times = [command.log_time for command in commands]
     intervals = [
         current.log_time - previous.log_time for previous, current in pairwise(states)
     ]
     gap_threshold = 3 * median(intervals) if intervals else None
 
+    summary = Summary(
+        samples=len(states),
+        duration_s=(states[-1].log_time - states[0].log_time) / 1e9 if states else 0,
+    )
     writer = csv.DictWriter(output, fieldnames=CSV_COLUMNS)
     writer.writeheader()
     for state in states:
@@ -146,6 +167,12 @@ def write_csv(
             jump_before = distance > POSITION_JUMP_M or abs(yaw_delta) > YAW_JUMP_RAD
         previous_state = state
         gap_before = dt is None or (gap_threshold is not None and dt > gap_threshold)
+        summary.jumps += jump_before
+        summary.gaps += dt is not None and gap_before
+        summary.missing += status == "missing"
+        summary.stale += status == "stale"
+        if dt is not None:
+            summary.max_dt_ms = max(summary.max_dt_ms, dt / 1e6)
         writer.writerow(
             {
                 "scene_id": scene_id,
@@ -170,13 +197,75 @@ def write_csv(
             }
         )
 
+    return summary
+
+
+def export_scene(
+    path: Path, output: Path, window: tuple[int, int] | None = None
+) -> Summary:
+    with path.open("rb") as stream:
+        reader = make_reader(stream, decoder_factories=[DecoderFactory()])
+        origin_ns = recording_start_time(reader)
+        start_ns = origin_ns
+        end_ns = None
+        if window:
+            start_ns += window[0] * 1_000_000_000
+            end_ns = origin_ns + window[1] * 1_000_000_000
+        states, commands, previous_state = read_motion(reader, start_ns, end_ns)
+
+    if not states:
+        raise McapError("selected range contains no odom -> base_link transforms")
+
+    with output.open("x", encoding="utf-8", newline="") as file:
+        return write_csv(file, path.stem, origin_ns, states, commands, previous_state)
+
+
+def export_all() -> int:
+    directory = OUTPUT_DIR / "odometry"
+    directory.mkdir(parents=True, exist_ok=True)
+    splits = {scene: split for split, group in SCENE_SPLITS.items() for scene in group}
+    summaries: dict[int, Summary] = {}
+    with (
+        TemporaryDirectory(prefix=".export-", dir=directory) as temp,
+        ProcessPoolExecutor(EXPORT_WORKERS) as pool,
+    ):
+        futures = {
+            pool.submit(
+                export_scene, OUTPUT_DIR / f"{scene}.mcap", Path(temp) / f"{scene}.csv"
+            ): scene
+            for scene in splits
+        }
+        for future in as_completed(futures):
+            scene = futures[future]
+            try:
+                summary = future.result()
+                (Path(temp) / f"{scene}.csv").replace(directory / f"{scene}.csv")
+            except (McapError, OSError, ValueError) as error:
+                print(f"scene {scene}: {error}", file=stderr, flush=True)
+            else:
+                summaries[scene] = summary
+
+    print("scene split      samples  time_s jumps gaps missing stale max_dt_ms")
+    for scene, row in sorted(summaries.items()):
+        print(
+            f"{scene:5} {splits[scene]:10} {row.samples:7} {row.duration_s:7.1f} "
+            f"{row.jumps:5} {row.gaps:4} {row.missing:7} {row.stale:5} "
+            f"{row.max_dt_ms:9.1f}"
+        )
+    return len(splits) - len(summaries)
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("path", type=Path, help="path to a local NavWareSet MCAP")
     parser.add_argument(
-        "--output", type=Path, required=True, help="path for the new CSV"
+        "path", type=Path, nargs="?", help="path to a local NavWareSet MCAP"
     )
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help=f"export all Jackal scenes to {OUTPUT_DIR}/odometry, replacing old CSVs",
+    )
+    parser.add_argument("--output", type=Path, help="path for the new CSV")
     parser.add_argument(
         "--window",
         nargs=2,
@@ -185,32 +274,27 @@ def main() -> None:
         help="half-open window in whole seconds from the first MCAP log_time",
     )
     args = parser.parse_args()
+    if args.all:
+        if any((args.path, args.output, args.window)):
+            parser.error("--all cannot be combined with single-scene arguments")
+        try:
+            failures = export_all()
+        except OSError as error:
+            parser.exit(1, f"{parser.prog}: {error}\n")
+        if failures:
+            parser.exit(1, f"{parser.prog}: {failures} scene(s) failed\n")
+        return
+    if args.path is None or args.output is None:
+        parser.error("a path and --output are required for a single scene")
     if args.window and not 0 <= args.window[0] < args.window[1]:
         parser.error("--window requires 0 <= START < END")
 
     try:
-        with args.path.open("rb") as stream:
-            reader = make_reader(stream, decoder_factories=[DecoderFactory()])
-            origin_ns = recording_start_time(reader)
-            start_ns = origin_ns
-            end_ns = None
-            if args.window:
-                start, end = args.window
-                start_ns += start * 1_000_000_000
-                end_ns = origin_ns + end * 1_000_000_000
-            states, commands, previous_state = read_motion(reader, start_ns, end_ns)
-
-        if not states:
-            raise McapError("selected range contains no odom -> base_link transforms")
-
-        with args.output.open("x", encoding="utf-8", newline="") as output:
-            write_csv(
-                output, args.path.stem, origin_ns, states, commands, previous_state
-            )
+        summary = export_scene(args.path, args.output, args.window)
     except (McapError, OSError, ValueError) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
 
-    print(f"Wrote {len(states):,} odometry samples to {args.output}")
+    print(f"Wrote {summary.samples:,} odometry samples to {args.output}")
 
 
 if __name__ == "__main__":
