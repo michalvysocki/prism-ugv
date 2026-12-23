@@ -1,4 +1,4 @@
-"""Fit motion models on training scenes and compare them on validation scenes."""
+"""Fit motion models on training scenes and compare them on held-out scenes."""
 
 import argparse
 from collections.abc import Iterator
@@ -71,12 +71,18 @@ def main() -> None:
         action="store_true",
         help="add the networks trained by prism_ugv.train",
     )
+    parser.add_argument(
+        "--test",
+        action="store_true",
+        help="use the test scenes, only for the final result of a chosen model",
+    )
     args = parser.parse_args()
+    split = "test" if args.test else "validation"
 
     linear, angular = fit_responses(load_windows("train"))
     print(f"Fitted on train: linear {linear}, angular {angular}")
 
-    windows = load_windows("validation")
+    windows = load_windows(split)
     predictions = {
         "ideal": ideal_kinematics(windows),
         "delayed": delayed_kinematics(windows, linear, angular),
@@ -85,7 +91,7 @@ def main() -> None:
         for seed in SEEDS:
             network, *responses = load_model(seed)
             predictions[f"gru-{seed}"] = predict(network, windows, *responses)
-    print("Validation errors. Scene rows cover moving windows only.")
+    print(f"Errors on {split} scenes. Scene rows cover moving windows only.")
     print("model    windows   time_s count  pos_cm    p95  yaw_deg    p95")
     for model, predicted in predictions.items():
         for row in evaluate(windows, predicted):
