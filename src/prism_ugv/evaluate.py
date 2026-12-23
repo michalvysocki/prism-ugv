@@ -1,5 +1,6 @@
 """Fit motion models on training scenes and compare them on validation scenes."""
 
+import argparse
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -7,6 +8,7 @@ import numpy as np
 
 from prism_ugv.fit import fit_responses
 from prism_ugv.motion import delayed_kinematics, ideal_kinematics, pose_errors
+from prism_ugv.train import SEEDS, load_model, predict
 from prism_ugv.windows import HISTORY, Windows, load_windows
 
 HORIZON_STEPS = {0.5: 25, 1.0: 50, 2.0: 100}
@@ -63,6 +65,14 @@ def evaluate(windows: Windows, predicted: np.ndarray) -> Iterator[Row]:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--networks",
+        action="store_true",
+        help="add the networks trained by prism_ugv.train",
+    )
+    args = parser.parse_args()
+
     linear, angular = fit_responses(load_windows("train"))
     print(f"Fitted on train: linear {linear}, angular {angular}")
 
@@ -71,6 +81,10 @@ def main() -> None:
         "ideal": ideal_kinematics(windows),
         "delayed": delayed_kinematics(windows, linear, angular),
     }
+    if args.networks:
+        for seed in SEEDS:
+            network, *responses = load_model(seed)
+            predictions[f"gru-{seed}"] = predict(network, windows, *responses)
     print("Validation errors. Scene rows cover moving windows only.")
     print("model    windows   time_s count  pos_cm    p95  yaw_deg    p95")
     for model, predicted in predictions.items():

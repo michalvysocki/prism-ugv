@@ -65,15 +65,23 @@ def respond(
     return velocity
 
 
-def delayed_kinematics(
+def delayed_velocity(
     windows: Windows, linear: Response, angular: Response
 ) -> np.ndarray:
-    """Predict poses using separate linear and angular command responses."""
+    """Predict velocities using separate linear and angular command responses."""
     initial = current_velocity(windows)
     dt_s = np.diff(windows.time_s[:, HISTORY:], axis=1)
     forward = respond(windows.command[..., 0], initial[:, 0], dt_s, linear)
     turn = respond(windows.command[..., 1], initial[:, 1], dt_s, angular)
-    return integrate(np.stack((forward, turn), axis=-1), dt_s)
+    return np.stack((forward, turn), axis=-1)
+
+
+def delayed_kinematics(
+    windows: Windows, linear: Response, angular: Response
+) -> np.ndarray:
+    """Predict poses by integrating the delayed velocities."""
+    dt_s = np.diff(windows.time_s[:, HISTORY:], axis=1)
+    return integrate(delayed_velocity(windows, linear, angular), dt_s)
 
 
 def pose_errors(
