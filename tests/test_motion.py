@@ -1,6 +1,14 @@
 import numpy as np
 
-from prism_ugv.motion import ideal_kinematics, integrate, pose_errors
+from prism_ugv.motion import (
+    Response,
+    current_velocity,
+    delayed_kinematics,
+    ideal_kinematics,
+    integrate,
+    pose_errors,
+    respond,
+)
 from prism_ugv.windows import FUTURE, HISTORY, WINDOW, Windows
 
 
@@ -67,3 +75,74 @@ def test_pose_errors():
     np.testing.assert_allclose(position_m, [[5, 0]])
     # The second pair differs by 0.02 rad, not by almost a full turn.
     np.testing.assert_allclose(yaw_rad, [[0.2, 0.02]])
+
+
+INSTANT = 1e-6  # A time constant this short makes inertia negligible.
+
+
+def make_windows(command, pose=None):
+    """Return one window. Future poses are NaN because no model may read them."""
+    time_s = 0.02 * (np.arange(WINDOW) - HISTORY)
+    if pose is None:
+        pose = np.zeros((WINDOW, 3))
+    pose[HISTORY + 1 :] = np.nan
+    return Windows(
+        scene=np.array([15]),
+        time_s=time_s[None],
+        pose=pose[None],
+        command=command[None],
+    )
+
+
+def step_response(command, response, initial=0.0, dt_s=None):
+    if dt_s is None:
+        dt_s = np.full(FUTURE, 0.02)
+    return respond(command[None], np.array([initial]), dt_s[None], response)[0]
+
+
+def test_current_velocity_comes_from_the_last_two_steps():
+    time_s = 0.02 * (np.arange(WINDOW) - HISTORY)
+    pose = np.stack([0.5 * time_s, 0 * time_s, -0.2 * time_s], axis=-1)
+    pose[: HISTORY - 2] = 100
+    windows = make_windows(np.zeros((WINDOW, 2)), pose)
+    np.testing.assert_allclose(current_velocity(windows), [[0.5, -0.2]])
+
+
+def test_delay_postpones_a_new_command():
+    command = np.zeros(WINDOW)
+    command[HISTORY:] = 1
+    velocity = step_response(command, Response(3, INSTANT, 1))
+    np.testing.assert_allclose(velocity[:5], [0, 0, 0, 1, 1], atol=1e-12)
+
+
+def test_delay_keeps_executing_commands_sent_before_now():
+    command = np.zeros(WINDOW)
+    command[:HISTORY] = 1
+    velocity = step_response(command, Response(3, INSTANT, 1), initial=1)
+    np.testing.assert_allclose(velocity[:5], [1, 1, 1, 0, 0], atol=1e-12)
+
+
+def test_inertia_approaches_the_scaled_command_exponentially():
+    dt_s = np.where(np.arange(FUTURE) % 2, 0.03, 0.01)
+    elapsed = np.cumsum(dt_s)
+    velocity = step_response(np.ones(WINDOW), Response(0, 0.1, 0.8), 0.2, dt_s)
+    np.testing.assert_allclose(velocity, 0.8 - 0.6 * np.exp(-elapsed / 0.1))
+
+
+def test_without_delay_and_inertia_the_model_is_ideal():
+    command = np.random.default_rng(0).uniform(-1, 1, (WINDOW, 2))
+    windows = make_windows(command)
+    instant = Response(0, INSTANT, 1)
+    np.testing.assert_allclose(
+        delayed_kinematics(windows, instant, instant),
+        ideal_kinematics(windows),
+        atol=1e-9,
+    )
+
+
+def test_linear_and_angular_responses_are_independent():
+    windows = make_windows(np.ones((WINDOW, 2)))
+    pose = delayed_kinematics(
+        windows, Response(0, INSTANT, 0), Response(0, INSTANT, 0.5)
+    )
+    np.testing.assert_allclose(pose[0, -1], [0, 0, 1], atol=1e-9)

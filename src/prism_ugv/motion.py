@@ -1,8 +1,19 @@
 """Integrate velocity commands and measure pose prediction errors."""
 
+from dataclasses import dataclass
+
 import numpy as np
 
 from prism_ugv.windows import HISTORY, Windows
+
+
+@dataclass(frozen=True)
+class Response:
+    """Delay in samples, time constant in seconds, and gain for one channel."""
+
+    delay_steps: int
+    time_constant_s: float
+    gain: float
 
 
 def integrate(velocity: np.ndarray, dt_s: np.ndarray) -> np.ndarray:
@@ -21,6 +32,48 @@ def ideal_kinematics(windows: Windows) -> np.ndarray:
     """Predict poses after now by applying each command until the next sample."""
     dt_s = np.diff(windows.time_s[:, HISTORY:], axis=1)
     return integrate(windows.command[:, HISTORY:-1], dt_s)
+
+
+def current_velocity(windows: Windows) -> np.ndarray:
+    """Estimate signed forward and angular velocity from the last two steps."""
+    earlier = HISTORY - 2
+    dt_s = windows.time_s[:, HISTORY] - windows.time_s[:, earlier]
+    # Poses are expressed in the robot frame at now, where x and yaw are zero.
+    return -windows.pose[:, earlier, (0, 2)] / dt_s[:, None]
+
+
+def respond(
+    command: np.ndarray, initial: np.ndarray, dt_s: np.ndarray, response: Response
+) -> np.ndarray:
+    """Return the updated velocity for each future step of one channel."""
+    if not 0 <= response.delay_steps <= HISTORY:
+        raise ValueError("delay_steps must be within the available command history")
+    if response.time_constant_s < 0:
+        raise ValueError("time_constant_s must be nonnegative")
+
+    start = HISTORY - response.delay_steps
+    target = response.gain * command[:, start : start + dt_s.shape[1]]
+    if response.time_constant_s == 0:
+        return target
+
+    fraction = -np.expm1(-dt_s / response.time_constant_s)
+    velocity = np.empty(dt_s.shape, dtype=np.result_type(initial, target, fraction))
+    previous = initial
+    for step in range(dt_s.shape[1]):
+        previous = previous + fraction[:, step] * (target[:, step] - previous)
+        velocity[:, step] = previous
+    return velocity
+
+
+def delayed_kinematics(
+    windows: Windows, linear: Response, angular: Response
+) -> np.ndarray:
+    """Predict poses using separate linear and angular command responses."""
+    initial = current_velocity(windows)
+    dt_s = np.diff(windows.time_s[:, HISTORY:], axis=1)
+    forward = respond(windows.command[..., 0], initial[:, 0], dt_s, linear)
+    turn = respond(windows.command[..., 1], initial[:, 1], dt_s, angular)
+    return integrate(np.stack((forward, turn), axis=-1), dt_s)
 
 
 def pose_errors(
