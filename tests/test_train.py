@@ -1,6 +1,10 @@
+import sys
+
 import numpy as np
+import pytest
 import torch
 
+from prism_ugv import train as train_module
 from prism_ugv.motion import Response, delayed_kinematics, delayed_velocity, integrate
 from prism_ugv.train import (
     integrate_torch,
@@ -87,3 +91,24 @@ def test_training_learns_a_hidden_effect_and_repeats_with_the_same_seed():
     baseline = np.abs(delayed_kinematics(windows, instant, instant) - actual).mean()
     trained = np.abs(predict(first, windows, instant, instant) - actual).mean()
     assert trained < 0.5 * baseline
+
+
+def test_training_stops_when_the_loss_is_not_finite():
+    windows = make_windows(4)
+    windows.pose[0, HISTORY - 1, 0] = np.nan
+    with pytest.raises(ValueError, match="not finite"):
+        train(0, windows, make_windows(4), LINEAR, ANGULAR, epochs=2)
+
+
+@pytest.mark.parametrize("arguments", [[], ["--help"]])
+def test_command_never_replaces_models_by_default(tmp_path, monkeypatch, arguments):
+    def fail(*_):
+        raise AssertionError("training started")
+
+    monkeypatch.setattr(train_module, "MODEL_DIR", tmp_path)
+    monkeypatch.setattr(train_module, "load_windows", fail)
+    monkeypatch.setattr(sys, "argv", ["train", *arguments])
+    (tmp_path / "residual-gru-2.pt").write_text("chosen")
+    with pytest.raises(SystemExit):
+        train_module.main()
+    assert (tmp_path / "residual-gru-2.pt").read_text() == "chosen"

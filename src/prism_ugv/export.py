@@ -237,11 +237,21 @@ def export_all() -> int:
         }
         for future in as_completed(futures):
             scene = futures[future]
+            output = directory / f"{scene}.csv"
             try:
                 summary = future.result()
-                (Path(temp) / f"{scene}.csv").replace(directory / f"{scene}.csv")
-            except (McapError, OSError, ValueError) as error:
-                print(f"scene {scene}: {error}", file=stderr, flush=True)
+                (Path(temp) / output.name).replace(output)
+            # Damaged recordings raise many error types, including decompression ones.
+            except Exception as error:  # noqa: BLE001
+                print(
+                    f"scene {scene}: {type(error).__name__}: {error}",
+                    file=stderr,
+                    flush=True,
+                )
+                if output.exists():
+                    # Training must not read a CSV from an earlier export.
+                    stale = output.replace(directory / f"{output.name}.stale")
+                    print(f"scene {scene}: old CSV moved to {stale}", file=stderr)
             else:
                 summaries[scene] = summary
 

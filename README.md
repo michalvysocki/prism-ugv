@@ -56,7 +56,7 @@ The conversion preserves raw RGB and LiDAR layouts, TF and ROS header timestamps
 uv run --locked python -m prism_ugv.export --all
 ```
 
-This writes one CSV per scene to `data/derived/navwareset/odometry/` and prints a quality report with pose jumps, timing gaps, and missing or stale commands. Each run replaces the CSV files in that directory.
+This writes one CSV per scene to `data/derived/navwareset/odometry/` and prints a quality report with pose jumps, timing gaps, and missing or stale commands. Each run replaces the CSV files in that directory. If a scene fails, its old CSV is renamed to `<scene>.csv.stale` so that training cannot use it.
 
 ### Browse all Jackal scenes in Rerun
 
@@ -91,7 +91,7 @@ uv run --locked python -m prism_ugv.train
 uv run --locked python -m prism_ugv.evaluate --networks
 ```
 
-Training fits the kinematic parameters, trains three networks with different seeds, and saves them to `data/derived/navwareset/models/`. Evaluation uses the validation scenes. Add `--test` only for the final result of a chosen model.
+Training fits the kinematic parameters, trains three networks with different seeds, and saves them to `data/derived/navwareset/models/`. It refuses to replace saved networks unless you pass `--overwrite`. Evaluation uses the validation scenes. Add `--test` only for the final result of a chosen model.
 
 Errors on the test scenes, 2 s ahead, for windows where the robot moves:
 

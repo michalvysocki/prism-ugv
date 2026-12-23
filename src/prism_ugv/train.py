@@ -1,7 +1,9 @@
 """Train networks that correct the delayed motion model."""
 
+import argparse
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import astuple
+from math import isfinite
 from pathlib import Path
 
 import numpy as np
@@ -113,6 +115,8 @@ def train(
                 optimizer.step()
         with torch.no_grad():
             stop_loss = loss(network, stop_data).item()
+        if not isfinite(stop_loss):
+            raise ValueError(f"seed {seed}: loss is not finite at epoch {epoch}")
         if epoch == 0:
             start_loss = stop_loss
         if stop_loss < best_loss:
@@ -166,6 +170,15 @@ def load_model(seed: int) -> tuple[ResidualGRU, Response, Response]:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--overwrite", action="store_true", help="replace the saved networks"
+    )
+    args = parser.parse_args()
+    existing = [str(model_path(seed)) for seed in SEEDS if model_path(seed).exists()]
+    if existing and not args.overwrite:
+        parser.error(f"{', '.join(existing)} already exist; use --overwrite")
+
     linear, angular = fit_responses(load_windows("train"))
     print(f"Baseline: linear {linear}, angular {angular}", flush=True)
     MODEL_DIR.mkdir(parents=True, exist_ok=True)

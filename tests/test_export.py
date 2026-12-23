@@ -4,8 +4,40 @@ from math import pi
 from unittest.mock import Mock, patch
 
 import pytest
+from mcap_ros2.writer import Writer
 
+from prism_ugv import export
 from prism_ugv.export import Command, Odometry, Summary, read_motion, write_csv
+
+TF_DEFINITION = """geometry_msgs/TransformStamped[] transforms
+================================================================================
+MSG: geometry_msgs/TransformStamped
+std_msgs/Header header
+string child_frame_id
+geometry_msgs/Transform transform
+================================================================================
+MSG: std_msgs/Header
+builtin_interfaces/Time stamp
+string frame_id
+================================================================================
+MSG: builtin_interfaces/Time
+int32 sec
+uint32 nanosec
+================================================================================
+MSG: geometry_msgs/Transform
+geometry_msgs/Vector3 translation
+geometry_msgs/Quaternion rotation
+================================================================================
+MSG: geometry_msgs/Vector3
+float64 x
+float64 y
+float64 z
+================================================================================
+MSG: geometry_msgs/Quaternion
+float64 x
+float64 y
+float64 z
+float64 w"""
 
 
 @pytest.mark.parametrize(
@@ -76,3 +108,51 @@ def test_summary_counts_quality_problems():
         stale=1,
         max_dt_ms=400,
     )
+
+
+def write_recording(path, *, damaged=False):
+    transform = {
+        "header": {"stamp": {"sec": 1, "nanosec": 0}, "frame_id": "odom"},
+        "child_frame_id": "base_link",
+        "transform": {
+            "translation": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "rotation": {"x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0},
+        },
+    }
+    with path.open("wb") as stream:
+        writer = Writer(stream)
+        schema = writer.register_msgdef("tf2_msgs/msg/TFMessage", TF_DEFINITION)
+        writer.write_message("/robot/tf", schema, {"transforms": [transform]}, 1, 1)
+        writer.finish()
+    if damaged:
+        # Damage the compressed messages and keep the index at the end readable.
+        data = bytearray(path.read_bytes())
+        start = data.index(b"\x28\xb5\x2f\xfd")
+        data[start + 6 : start + 40] = bytes(34)
+        path.write_bytes(data)
+
+
+def test_batch_export_survives_a_damaged_scene_and_sets_its_old_csv_aside(
+    tmp_path, monkeypatch, capsys
+):
+    errors = StringIO()
+    monkeypatch.setattr(export, "stderr", errors)
+    monkeypatch.setattr(export, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(export, "SCENE_SPLITS", {"train": (15, 16)})
+    write_recording(tmp_path / "15.mcap", damaged=True)
+    write_recording(tmp_path / "16.mcap")
+    odometry = tmp_path / "odometry"
+    odometry.mkdir()
+    (odometry / "15.csv").write_text("old")
+    (odometry / "16.csv").write_text("old")
+
+    assert export.export_all() == 1
+
+    assert "scene 15" in errors.getvalue() and "15.csv.stale" in errors.getvalue()
+    assert "   16 train" in capsys.readouterr().out
+    assert sorted(path.name for path in odometry.iterdir()) == [
+        "15.csv.stale",
+        "16.csv",
+    ]
+    assert (odometry / "15.csv.stale").read_text() == "old"
+    assert (odometry / "16.csv").read_text().startswith("scene_id,")

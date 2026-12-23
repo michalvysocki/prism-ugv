@@ -40,6 +40,8 @@ def scene_windows(path: Path) -> Windows:
     broken = np.array(
         ["true" in (row["odom_gap_before"], row["odom_jump_before"]) for row in rows]
     )
+    # Velocities need sensor time to move forward.
+    broken[1:] |= np.diff(stamp_ns) <= 0
     unmatched = np.array([row["cmd_status"] != "matched" for row in rows])
 
     starts = np.array(

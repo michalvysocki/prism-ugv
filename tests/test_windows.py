@@ -11,7 +11,9 @@ from prism_ugv.windows import HISTORY, STRIDE, WINDOW, load_windows, scene_windo
 SAMPLES = WINDOW + 4 * STRIDE
 
 
-def write_scene(path, *, jump=None, gap=None, missing=None, rotation=0.0, shift=0.0):
+def write_scene(
+    path, *, jump=None, gap=None, repeat=None, missing=None, rotation=0.0, shift=0.0
+):
     with path.open("w", newline="") as file:
         writer = csv.DictWriter(file, CSV_COLUMNS)
         writer.writeheader()
@@ -20,7 +22,8 @@ def write_scene(path, *, jump=None, gap=None, missing=None, rotation=0.0, shift=
             writer.writerow(
                 {
                     "scene_id": path.stem,
-                    "odom_header_stamp_ns": 1_730_213_843_000_000_000 + i * 20_000_000,
+                    "odom_header_stamp_ns": 1_730_213_843_000_000_000
+                    + (i - (i == repeat)) * 20_000_000,
                     "odom_x_m": cos(rotation) * x - sin(rotation) * y + shift,
                     "odom_y_m": sin(rotation) * x + cos(rotation) * y - shift,
                     # Wrapped like atan2, so some windows cross +pi/-pi.
@@ -49,7 +52,7 @@ def test_window_layout(tmp_path):
     np.testing.assert_array_equal(windows.command[1, :, 1], -windows.command[1, :, 0])
 
 
-@pytest.mark.parametrize("problem", ["jump", "gap"])
+@pytest.mark.parametrize("problem", ["jump", "gap", "repeat"])
 def test_breaks_only_reject_windows_that_cross_them(tmp_path, problem):
     # A break before row 25 leaves the window that starts there intact.
     at_start = scene_windows(write_scene(tmp_path / "15.csv", **{problem: 25}))
