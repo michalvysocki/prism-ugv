@@ -81,12 +81,35 @@ The batch uses `[114, 119)` s from the first MCAP `log_time` of each scene and s
 
 Training uses NavWareSet's Group 1 and both evaluation splits use Group 2. Social and non-social recordings of the same scenario within a participant group stay together. Validation and test scenes have overlapping participants, and all three splits share the recording environment. See the [official scene table](https://anr-navware.github.io/navwareset/).
 
+## Motion model
+
+The motion model predicts where the Jackal will be over the next 2 s, given its last 0.5 s of motion and the commands it will receive. Delayed kinematics models command delay, inertia, and turn scale. A small GRU then corrects its velocities.
+
+```sh
+uv run --locked python -m prism_ugv.export --all
+uv run --locked python -m prism_ugv.train
+uv run --locked python -m prism_ugv.evaluate --networks
+```
+
+Training fits the kinematic parameters, trains three networks with different seeds, and saves them to `data/derived/navwareset/models/`. Evaluation uses the validation scenes. Add `--test` only for the final result of a chosen model.
+
+Errors on the test scenes, 2 s ahead, for windows where the robot moves:
+
+| Model | Mean position | Mean yaw | 95th percentile position |
+| --- | --- | --- | --- |
+| Ideal kinematics | 12.9 cm | 8.7° | 28.6 cm |
+| Delayed kinematics | 5.7 cm | 3.8° | 13.8 cm |
+| Residual GRU (seed 2) | 2.1 cm | 1.2° | 5.2 cm |
+
+All recordings come from one robot and one building. Accuracy on other floors, or on commands unlike the recorded ones, is untested.
+
 ## Development checks
 
 ```sh
 uv run --locked ruff check
 uv run --locked ruff format --check
 uv run --locked ty check
+uv run --locked pytest
 ```
 
 ## Dataset sources
